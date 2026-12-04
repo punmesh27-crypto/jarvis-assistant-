@@ -1,5 +1,7 @@
+import 'dart:async';
 import '../services/voice_service.dart';
 import '../services/jarvis_command_service.dart';
+import '../services/three_d_service.dart';
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 import '../widgets/jarvis_orb.dart';
@@ -15,14 +17,41 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String selectedAI = "Auto Mode";
   final VoiceService _voiceService = VoiceService();
   final JarvisCommandService _commandService = JarvisCommandService();
+  final ThreeDService _threeDService = ThreeDService();
+  bool _isGenerating3D = false;
   bool _isListening = false;
+  bool _isStartingVoice = false;
   bool _commandHandled = false;
+  bool _wakeModeEnabled = true;
   String _modelUrl = "https://storage.googleapis.com/three-ws-avatar-reconstructions/raw-meshes/trellis/6b79132c-95fc-42b0-8c87-3f220f1cab8a.glb";
 
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _startVoiceCommand();
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      if (_wakeModeEnabled && mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+        _startVoiceCommand();
+      }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
+      unawaited(_voiceService.stopListening());
+      if (mounted) setState(() => _isListening = false);
+    }
+  }
 
   void _handleGestureSelection(int index) {
     if (index == 0) {
@@ -54,11 +83,20 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _activateWakeMode() {
+    _wakeModeEnabled = true;
+    _startVoiceCommand();
+  }
+
   Future<void> _startVoiceCommand({
     bool waitingForWakeWord = true,
   }) async {
-    if (_isListening) return;
+    if (!_wakeModeEnabled ||
+        !(ModalRoute.of(context)?.isCurrent ?? false) ||
+        _isListening ||
+        _isStartingVoice) return;
 
+    _isStartingVoice = true;
     _commandHandled = false;
 
     try {
@@ -107,14 +145,42 @@ class _HomeScreenState extends State<HomeScreen> {
                 builder: (_) => ChatScreen(selectedAI: selectedAI),
               ),
             );
+          } else if (command == "generate_3d_model") {
+            await _show3DModelDialog();
           } else if (command == "sleep_mode") {
+
+            _wakeModeEnabled = false;
+
             await _voiceService.stopListening();
+          }
+
+          if (command != "sleep_mode" && mounted) {
+            await _startVoiceCommand();
           }
         },
         onListeningChanged: (listening) {
           if (mounted) {
             setState(() => _isListening = listening);
           }
+        },
+        onError: (message) {
+          if (!mounted) return;
+          setState(() => _isListening = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text("Voice error: $message")),
+          );
+        },
+        onStatusChanged: (status) {
+          final normalizedStatus = status.toLowerCase();
+          if (normalizedStatus != "done" && normalizedStatus != "notlistening") return;
+          Future.delayed(const Duration(milliseconds: 700), () {
+            if (!mounted ||
+                !_wakeModeEnabled ||
+                _isListening ||
+                _isStartingVoice ||
+                !(ModalRoute.of(context)?.isCurrent ?? false)) return;
+            _startVoiceCommand();
+          });
         },
       );
     } catch (error) {
@@ -124,8 +190,104 @@ class _HomeScreenState extends State<HomeScreen> {
           SnackBar(content: Text("Voice error: $error")),
         );
       }
+    } finally {
+      _isStartingVoice = false;
     }
   }
+  Future<void> _show3DModelDialog() async {
+    final promptController = TextEditingController();
+
+    final prompt = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text("GENERATE 3D MODEL"),
+          content: TextField(
+            controller: promptController,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              hintText: "Describe your 3D model...",
+              border: OutlineInputBorder(),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text("CANCEL"),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final prompt = promptController.text.trim();
+                if (prompt.isEmpty) {
+                  ScaffoldMessenger.of(dialogContext).showSnackBar(
+                    const SnackBar(
+                      content: Text("Enter a model description."),
+                    ),
+                  );
+                  return;
+                }
+                Navigator.pop(dialogContext, prompt);
+              },
+              child: const Text("PREPARE REQUEST"),
+            ),
+          ],
+        );
+      },
+    );
+
+    promptController.dispose();
+    if (prompt != null && prompt.isNotEmpty && mounted) {
+      await _generate3DModel(prompt);
+    }
+  }
+
+  Future<void> _generate3DModel(String prompt) async {
+    if (_isGenerating3D || !mounted) return;
+
+    setState(() => _isGenerating3D = true);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text("Generating your 3D model..."),
+        duration: Duration(minutes: 5),
+      ),
+    );
+
+    try {
+      final modelUrl = await _threeDService.generateModel(prompt);
+      if (!mounted) return;
+
+      setState(() => _modelUrl = modelUrl);
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("3D model generated successfully.")),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("3D generation failed: $error")),
+      );
+    } finally {
+      if (mounted) setState(() => _isGenerating3D = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(
+      _voiceService.stopListening().catchError((Object error) {
+        debugPrint('Home voice cleanup error: $error');
+      }),
+    );
+    unawaited(
+      _voiceService.stopSpeaking().catchError((Object error) {
+        debugPrint('Home TTS cleanup error: $error');
+      }),
+    );
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -165,7 +327,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   Center(
                     child: GestureDetector(
-                      onTap: _startVoiceCommand,
+                      onTap: _activateWakeMode,
                       child: JarvisOrb(
                         size: 180,
                         isListening: _isListening,
@@ -175,6 +337,33 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
+            if (_isGenerating3D) ...[
+              const SizedBox(height: 12),
+              const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        AppTheme.primaryBlue,
+                      ),
+                    ),
+                  ),
+                  SizedBox(width: 10),
+                  Text(
+                    'GENERATING 3D MODEL...',
+                    style: TextStyle(
+                      color: AppTheme.primaryBlue,
+                      fontSize: 11,
+                      letterSpacing: 2,
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const Spacer(),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 32),
@@ -203,23 +392,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     setState(() => selectedAI = value);
                   }
                 },
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 32),
-              child: SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  icon: const Icon(Icons.camera_alt),
-                  label: const Text("CAMERA INTERACTION"),
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => CameraScreen(onSelect: _handleGestureSelection),
-                      ),
-                    );
-                  },
-                ),
               ),
             ),
             const SizedBox(height: 20),

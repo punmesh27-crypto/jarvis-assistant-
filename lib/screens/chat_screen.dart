@@ -1,9 +1,8 @@
-
+import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
 import '../models/chat_message.dart';
 import '../theme/app_theme.dart';
 import '../widgets/chat_bubble.dart';
@@ -24,7 +23,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   static const String _welcomeMessage =
       "JARVIS core online. Voice input is being connected. "
-      "Claude AI is not connected yet.";
+      "AI provider selection is ready.";
 
   final List<ChatMessage> _messages = [
     ChatMessage(
@@ -38,6 +37,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final VoiceService _voiceService = VoiceService();
 
   bool _isListening = false;
+  bool _isManualMicStarting = false;
   bool _isSending = false;
   bool _voiceConversationEnabled = false;
   bool _isConversationStarting = false;
@@ -171,7 +171,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
     await _saveMessages();
 
-    await _voiceService.stopListening();
+    try {
+      await _voiceService.stopListening();
+    } catch (error) {
+      debugPrint('Chat stopListening error: $error');
+    }
 
     if (mounted) {
       setState(() => _isListening = false);
@@ -183,7 +187,7 @@ class _ChatScreenState extends State<ChatScreen> {
       final response = await http
           .post(
             Uri.parse(
-              'https://jarvis-assistant-t0ih.onrender.com/chat',
+              'https://jarvis-assistant-backend.onrender.com/chat',
             ),
             headers: {
               'Content-Type': 'application/json',
@@ -214,11 +218,28 @@ class _ChatScreenState extends State<ChatScreen> {
             ? data['reply'].toString()
             : 'JARVIS received an invalid reply.';
       } else {
-        reply = 'Backend error: ${response.statusCode}';
+        String? serverError;
+        try {
+          final errorData = jsonDecode(response.body);
+          if (errorData is Map) {
+            final value = errorData['error'] ?? errorData['message'];
+            if (value is String && value.isNotEmpty) {
+              serverError = value;
+            }
+          }
+        } on FormatException {
+          // Keep the HTTP status fallback for non-JSON responses.
+        }
+        reply = serverError == null
+            ? 'Backend error: ${response.statusCode}'
+            : 'Backend error (${response.statusCode}): $serverError';
       }
+    } on TimeoutException {
+      reply = 'JARVIS server response timed out. Please try again.';
+    } on http.ClientException {
+      reply = 'Could not connect to JARVIS server. Please check your internet.';
     } catch (error) {
-      reply =
-          'Could not connect to JARVIS server. Please check your internet.';
+      reply = 'Unexpected error while contacting JARVIS server.';
     }
 
     if (!mounted) return;
@@ -234,10 +255,14 @@ class _ChatScreenState extends State<ChatScreen> {
 
     await _saveMessages();
 
-    await _voiceService.speak(
-      reply,
-      locale: _language == 'English' ? 'en-US' : 'mr-IN',
-    );
+    try {
+      await _voiceService.speak(
+        reply,
+        locale: _language == 'English' ? 'en-US' : 'mr-IN',
+      );
+    } catch (error) {
+      debugPrint('Chat TTS error: $error');
+    }
 
     if (mounted && _voiceConversationEnabled) {
       await _listenForConversation();
@@ -245,25 +270,58 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _startVoiceConversation() async {
-    if (_voiceConversationEnabled || _isSending) return;
+    if (_voiceConversationEnabled || _isSending || _isManualMicStarting) return;
+
+    if (_voiceService.isListening) {
+      try {
+        await _voiceService.stopListening();
+      } catch (error) {
+        debugPrint("Voice conversation previous-listening cleanup error: $error");
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text("Voice cleanup error: $error")),
+          );
+        }
+        return;
+      }
+
+      if (!mounted) return;
+      setState(() => _isListening = false);
+    }
+
+    if (!mounted) return;
     setState(() => _voiceConversationEnabled = true);
     await _listenForConversation();
   }
 
   Future<void> _stopVoiceConversation() async {
-    setState(() => _voiceConversationEnabled = false);
-    await _voiceService.stopListening();
-    await _voiceService.stopSpeaking();
     if (mounted) {
-      setState(() {
-        _isListening = false;
-        _isConversationStarting = false;
-      });
+      setState(() => _voiceConversationEnabled = false);
+    }
+
+    try {
+      await _voiceService.stopListening();
+    } catch (error) {
+      debugPrint("Voice conversation stopListening error: $error");
+    }
+
+    try {
+      await _voiceService.stopSpeaking();
+    } catch (error) {
+      debugPrint("Voice conversation stopSpeaking error: $error");
+    }
+
+    if (mounted) {
+      setState(() => _isListening = false);
     }
   }
 
   Future<void> _listenForConversation() async {
-    if (!mounted || !_voiceConversationEnabled || _isSending || _isConversationStarting || _voiceService.isListening) return;
+    if (!mounted ||
+        !_voiceConversationEnabled ||
+        _isSending ||
+        _isConversationStarting ||
+        _voiceService.isListening) return;
     _isConversationStarting = true;
     try {
       await _voiceService.startListening(
@@ -275,7 +333,21 @@ class _ChatScreenState extends State<ChatScreen> {
         onFinalResult: (recognizedText) {
           _handleConversationResult(recognizedText);
         },
+        onError: (message) {
+          if (!mounted) return;
+          setState(() {
+            _voiceConversationEnabled = false;
+            _isListening = false;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text("Voice conversation error: $message")),
+          );
+        },
       );
+
+      if (!mounted || !_voiceConversationEnabled || _isSending) {
+        await _voiceService.stopListening();
+      }
     } catch (error) {
       if (mounted) {
         setState(() {
@@ -308,8 +380,21 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _onMicPressed() async {
+    if (_voiceConversationEnabled || _isSending) return;
+    if (_isManualMicStarting) return;
+
     if (_isListening) {
-      await _voiceService.stopListening();
+      try {
+        await _voiceService.stopListening();
+      } catch (error) {
+        debugPrint("Manual mic stop error: $error");
+        if (!mounted) return;
+        setState(() => _isListening = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("Voice stop error: $error")),
+        );
+        return;
+      }
 
       if (mounted) {
         setState(() => _isListening = false);
@@ -318,6 +403,7 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
 
+    _isManualMicStarting = true;
     setState(() => _isListening = true);
 
     try {
@@ -344,6 +430,13 @@ class _ChatScreenState extends State<ChatScreen> {
             }
           });
         },
+        onError: (message) {
+          if (!mounted) return;
+          setState(() => _isListening = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text("Voice error: $message")),
+          );
+        },
       );
     } catch (error) {
       if (!mounted) return;
@@ -361,6 +454,8 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ),
       );
+    } finally {
+      _isManualMicStarting = false;
     }
   }
 
@@ -372,8 +467,16 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
-    _voiceService.stopListening();
-    _voiceService.stopSpeaking();
+    unawaited(
+      _voiceService.stopListening().catchError((Object error) {
+        debugPrint('Voice cleanup error: $error');
+      }),
+    );
+    unawaited(
+      _voiceService.stopSpeaking().catchError((Object error) {
+        debugPrint('TTS cleanup error: $error');
+      }),
+    );
     _controller.dispose();
     _scrollController.dispose();
     super.dispose();

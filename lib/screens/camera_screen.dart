@@ -41,6 +41,9 @@ class _CameraScreenState extends State<CameraScreen> {
 
   bool _isInitializing = true;
   bool _commandHandled = false;
+  bool _isClosing = false;
+  Future<void>? _cameraStartupFuture;
+  Future<void>? _resourceCleanupFuture;
 
   String? _error;
   String _heardWords = 'Waiting for voice...';
@@ -48,7 +51,7 @@ class _CameraScreenState extends State<CameraScreen> {
   @override
   void initState() {
     super.initState();
-    _startCamera();
+    _cameraStartupFuture = _startCamera();
   }
 
   Future<void> _initializeHandLandmarker() async {
@@ -131,6 +134,7 @@ class _CameraScreenState extends State<CameraScreen> {
   Future<void> _startCamera() async {
     try {
       final cameras = await availableCameras();
+      if (_isClosing || !mounted) return;
       if (cameras.isEmpty) {
         throw Exception("No camera found.");
       }
@@ -151,21 +155,21 @@ class _CameraScreenState extends State<CameraScreen> {
       _controller = controller;
       await controller.initialize();
 
-      if (!mounted) {
-        await _releaseCameraResources();
-        return;
-      }
+      if (_isClosing || !mounted) return;
 
       setState(() {
         _isInitializing = false;
       });
 
       await _initializeHandLandmarker();
+      if (_isClosing || !mounted) return;
       await controller.startImageStream(_processCameraImage);
+      if (_isClosing || !mounted) return;
       await _startVoiceCommand();
     } catch (e) {
+      if (_isClosing || !mounted) return;
       await _releaseCameraResources();
-      if (!mounted) return;
+      if (_isClosing || !mounted) return;
       setState(() {
         _error = e.toString();
         _isInitializing = false;
@@ -195,10 +199,11 @@ class _CameraScreenState extends State<CameraScreen> {
 
   Future<void> _startVoiceCommand() async {
     try {
+      if (_isClosing || !mounted) return;
       await _voiceService.startListening(
         locale: 'en-US',
         onResult: (words) async {
-          if (!mounted) return;
+          if (_isClosing || !mounted) return;
 
           setState(() {
             _heardWords = words;
@@ -212,7 +217,6 @@ class _CameraScreenState extends State<CameraScreen> {
           if (command == 'stop_hand_interaction') {
             _commandHandled = true;
 
-            await _voiceService.stopListening();
             await _stopCamera();
 
             if (mounted) {
@@ -221,9 +225,19 @@ class _CameraScreenState extends State<CameraScreen> {
           }
         },
         onListeningChanged: (listening) {},
+        onError: (message) {
+          if (_isClosing || !mounted) return;
+          setState(() {
+            _error = "Voice Error: $message";
+          });
+        },
       );
+      if (_isClosing || !mounted) {
+        await _voiceService.stopListening();
+        return;
+      }
     } catch (e) {
-      if (!mounted) return;
+      if (_isClosing || !mounted) return;
 
       setState(() {
         _error = 'Voice Error: $e';
@@ -231,7 +245,11 @@ class _CameraScreenState extends State<CameraScreen> {
     }
   }
 
-  Future<void> _releaseCameraResources() async {
+  Future<void> _releaseCameraResources() {
+    return _resourceCleanupFuture ??= _releaseCameraResourcesInternal();
+  }
+
+  Future<void> _releaseCameraResourcesInternal() async {
     final controller = _controller;
     final subscription = _handSubscription;
     final landmarker = _handLandmarker;
@@ -258,9 +276,28 @@ class _CameraScreenState extends State<CameraScreen> {
     }
   }
 
-  Future<void> _stopCamera() async {
-    await _voiceService.stopListening();
+  Future<void> _shutdownCameraResources() async {
+    _isClosing = true;
+    try {
+      await _voiceService.stopListening();
+    } catch (e) {
+      debugPrint("Camera voice shutdown error: $e");
+    }
+
+    final startup = _cameraStartupFuture;
+    if (startup != null) {
+      try {
+        await startup;
+      } catch (e) {
+        debugPrint("Camera startup shutdown error: $e");
+      }
+    }
+
     await _releaseCameraResources();
+  }
+
+  Future<void> _stopCamera() async {
+    await _shutdownCameraResources();
     if (!mounted) return;
     setState(() {
       _controller = null;
@@ -270,8 +307,12 @@ class _CameraScreenState extends State<CameraScreen> {
 
   @override
   void dispose() {
-    _voiceService.stopListening();
-    unawaited(_releaseCameraResources());
+    _isClosing = true;
+    unawaited(
+      _shutdownCameraResources().catchError((Object error) {
+        debugPrint('Camera shutdown error: $error');
+      }),
+    );
     super.dispose();
   }
 

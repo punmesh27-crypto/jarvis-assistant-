@@ -56,6 +56,32 @@ async function generateClaudeReply(history, message) {
     .join("\n") || "JARVIS could not generate a reply.";
 }
 
+async function generateGeminiReply(contents) {
+  if (!ai) throw new Error("Gemini API key is not configured.");
+
+  let response;
+  let lastError;
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      response = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: contents
+      });
+      break;
+    } catch (error) {
+      lastError = error;
+      const temporary = error.status === 503 || error.status === 429 || error.status >= 500;
+      if (!temporary || attempt === 3) throw error;
+      console.log(`Gemini retry attempt ${attempt + 1}...`);
+      await new Promise(resolve => setTimeout(resolve, attempt * 2000));
+    }
+  }
+
+  if (!response) throw lastError;
+  return response.text || "JARVIS could not generate a reply.";
+}
+
 const server = http.createServer(async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
@@ -87,8 +113,14 @@ const server = http.createServer(async (req, res) => {
         body += chunk;
       }
 
-      const data = JSON.parse(body);
-      if (typeof data.prompt !== "string" || !data.prompt.trim() || data.prompt.length > 2000) {
+      let data;
+      try {
+        data = JSON.parse(body);
+      } catch (parseError) {
+        res.writeHead(400);
+        return res.end(JSON.stringify({ error: "Invalid JSON request body." }));
+      }
+      if (!data || typeof data !== "object" || Array.isArray(data) || typeof data.prompt !== "string" || !data.prompt.trim() || data.prompt.length > 2000) {
         res.writeHead(400);
         return res.end(JSON.stringify({ error: "A prompt of 1 to 2000 characters is required." }));
       }
@@ -99,7 +131,8 @@ const server = http.createServer(async (req, res) => {
           "Authorization": "Bearer " + process.env.THREE_WS_TOKEN,
           "Content-Type": "application/json"
         },
-        body: JSON.stringify({ prompt: data.prompt.trim(), format: "glb" })
+        body: JSON.stringify({ prompt: data.prompt.trim(), format: "glb" }),
+        signal: AbortSignal.timeout(45000)
       });
 
       const result = await upstream.text();
@@ -107,6 +140,10 @@ const server = http.createServer(async (req, res) => {
       return res.end(result);
     } catch (error) {
       console.error("3D generation error:", error.message);
+      if (error.name === "TimeoutError" || error.name === "AbortError") {
+        res.writeHead(504);
+        return res.end(JSON.stringify({ error: "3D generation service timed out." }));
+      }
       res.writeHead(500);
       return res.end(JSON.stringify({ error: "JARVIS could not generate the 3D model." }));
     }
@@ -118,6 +155,11 @@ const server = http.createServer(async (req, res) => {
       const requestUrl = new URL(req.url, "http://localhost");
       const job = requestUrl.searchParams.get("job");
 
+      if (!process.env.THREE_WS_TOKEN) {
+        res.writeHead(503);
+        return res.end(JSON.stringify({ error: "3D API token is not configured." }));
+      }
+
       if (!job || job.length > 4096) {
         res.writeHead(400);
         return res.end(JSON.stringify({ error: "Valid job token is required." }));
@@ -126,12 +168,19 @@ const server = http.createServer(async (req, res) => {
       const upstreamUrl = new URL("https://three.ws/api/3d/generate");
       upstreamUrl.searchParams.set("job", job);
 
-      const upstream = await fetch(upstreamUrl);
+      const upstream = await fetch(upstreamUrl, {
+        headers: { "Authorization": "Bearer " + process.env.THREE_WS_TOKEN },
+        signal: AbortSignal.timeout(45000)
+      });
       const result = await upstream.text();
       res.writeHead(upstream.status);
       return res.end(result);
     } catch (error) {
       console.error("3D status error:", error.message);
+      if (error.name === "TimeoutError" || error.name === "AbortError") {
+        res.writeHead(504);
+        return res.end(JSON.stringify({ error: "3D status service timed out." }));
+      }
       res.writeHead(500);
       return res.end(JSON.stringify({ error: "Could not check 3D model status." }));
     }
@@ -178,7 +227,13 @@ const server = http.createServer(async (req, res) => {
         }));
       }
 
-      const data = JSON.parse(body);
+      let data;
+      try {
+        data = JSON.parse(body);
+      } catch (parseError) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ error: "Invalid JSON request body." }));
+      }
       const message = data.message;
 
       if (typeof message !== "string" || !message.trim()) {
@@ -240,47 +295,47 @@ const server = http.createServer(async (req, res) => {
         }
         reply = await generateClaudeReply(history, message);
 
-      } else {
+      } else if (provider === "Gemini") {
         if (!ai) {
           res.writeHead(503);
           return res.end(JSON.stringify({
             error: "Gemini API key is not configured."
           }));
         }
+        reply = await generateGeminiReply(contents);
 
-        let response;
-        let lastError;
+      } else {
+        const providers = [
+          { name: "Gemini", available: !!ai, generate: () => generateGeminiReply(contents) },
+          { name: "ChatGPT", available: !!openai, generate: () => generateOpenAIReply(history, message) },
+          { name: "Claude", available: !!anthropic, generate: () => generateClaudeReply(history, message) }
+        ];
 
-        for (let attempt = 1; attempt <= 3; attempt++) {
+        let lastProviderError;
+        let succeeded = false;
+
+        for (const candidate of providers) {
+          if (!candidate.available) continue;
+
           try {
-            response = await ai.models.generateContent({
-              model: GEMINI_MODEL,
-              contents: contents
-            });
+            reply = await candidate.generate();
+            console.log("Auto Mode selected " + candidate.name + ".");
+            succeeded = true;
             break;
           } catch (error) {
-            lastError = error;
-            const isTemporaryError =
-              error.status === 503 ||
-              error.status === 429 ||
-              error.status >= 500;
-
-            if (!isTemporaryError || attempt === 3) {
-              throw error;
-            }
-
-            console.log(`Gemini retry attempt ${attempt + 1}...`);
-            await new Promise(resolve =>
-              setTimeout(resolve, attempt * 2000)
-            );
+            lastProviderError = error;
+            console.error("Auto Mode " + candidate.name + " failed:", error.message);
           }
         }
 
-        if (!response) throw lastError;
-        reply = response.text || "JARVIS could not generate a reply.";
+        if (!succeeded) {
+          if (lastProviderError) throw lastProviderError;
+          res.writeHead(503);
+          return res.end(JSON.stringify({
+            error: "No AI provider is configured for Auto Mode."
+          }));
+        }
       }
-
-
 
       res.writeHead(200);
       return res.end(JSON.stringify({

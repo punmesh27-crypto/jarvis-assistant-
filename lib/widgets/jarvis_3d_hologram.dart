@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:model_viewer_plus/model_viewer_plus.dart';
 
@@ -16,6 +17,24 @@ class Jarvis3DHologram extends StatefulWidget {
 class _Jarvis3DHologramState extends State<Jarvis3DHologram> {
   bool _isLoading = true;
   bool _hasError = false;
+  Timer? _loadingTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _startLoadingTimeout();
+  }
+
+  void _startLoadingTimeout() {
+    _loadingTimer?.cancel();
+    _loadingTimer = Timer(const Duration(seconds: 30), () {
+      if (!mounted || !_isLoading) return;
+      setState(() {
+        _isLoading = false;
+        _hasError = true;
+      });
+    });
+  }
 
   static const String _modelEventsJs = '''
     const viewer = document.querySelector('model-viewer');
@@ -30,9 +49,10 @@ class _Jarvis3DHologramState extends State<Jarvis3DHologram> {
   ''';
 
   void _onModelMessage(JavaScriptMessage message) {
+    _loadingTimer?.cancel();
     if (!mounted) return;
 
-    setState(() => {
+    setState(() {
       _isLoading = false;
       _hasError = message.message == 'error';
     });
@@ -45,7 +65,14 @@ class _Jarvis3DHologramState extends State<Jarvis3DHologram> {
     if (oldWidget.modelUrl != widget.modelUrl) {
       _isLoading = true;
       _hasError = false;
+      _startLoadingTimeout();
     }
+  }
+
+  @override
+  void dispose() {
+    _loadingTimer?.cancel();
+    super.dispose();
   }
 
   @override
