@@ -26,7 +26,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _isListening = false;
   bool _isStartingVoice = false;
   bool _commandHandled = false;
-  bool _wakeModeEnabled = true;
+  bool _wakeModeEnabled = false;
   Timer? _wakeRetryTimer;
   String _modelUrl = "https://storage.googleapis.com/three-ws-avatar-reconstructions/raw-meshes/trellis/6b79132c-95fc-42b0-8c87-3f220f1cab8a.glb";
 
@@ -35,9 +35,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _startVoiceCommand();
-    });
   }
 
   @override
@@ -89,7 +86,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _startVoiceCommand();
   }
 
-  void _scheduleWakeRetry(Duration delay) {
+  void _scheduleWakeRetry(Duration delay, {bool waitingForWakeWord = true}) {
     _wakeRetryTimer?.cancel();
     _wakeRetryTimer = Timer(delay, () {
       _wakeRetryTimer = null;
@@ -98,7 +95,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _isListening ||
           _isStartingVoice ||
           !(ModalRoute.of(context)?.isCurrent ?? false)) return;
-      _startVoiceCommand();
+      _startVoiceCommand(waitingForWakeWord: waitingForWakeWord);
     });
   }
 
@@ -131,7 +128,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             if (!mounted) return;
             setState(() => _isListening = false);
 
-            await _voiceService.speak("Yes?", locale: "en-US");
+            await _voiceService.speak("Yes, Shreyas Patil?", locale: "en-US");
 
             if (mounted) {
               await _startVoiceCommand(waitingForWakeWord: false);
@@ -143,6 +140,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           if (command == null) return;
 
           _commandHandled = true;
+          _wakeModeEnabled = false;
           await _voiceService.stopListening();
 
           if (!mounted) return;
@@ -171,9 +169,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             await _voiceService.stopListening();
           }
 
-          if (command != "sleep_mode" && mounted) {
-            await _startVoiceCommand();
-          }
+
         },
         onListeningChanged: (listening) {
           if (mounted) {
@@ -186,12 +182,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text("Voice error: $message")),
           );
-          _scheduleWakeRetry(const Duration(seconds: 1));
+          _scheduleWakeRetry(const Duration(seconds: 1), waitingForWakeWord: waitingForWakeWord);
         },
         onStatusChanged: (status) {
           final normalizedStatus = status.toLowerCase();
           if (normalizedStatus != "done" && normalizedStatus != "notlistening") return;
-          _scheduleWakeRetry(const Duration(milliseconds: 700));
+          _scheduleWakeRetry(const Duration(milliseconds: 700), waitingForWakeWord: waitingForWakeWord);
         },
       );
     } catch (error) {
