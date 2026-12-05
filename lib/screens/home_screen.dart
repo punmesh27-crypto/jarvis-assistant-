@@ -27,6 +27,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _isStartingVoice = false;
   bool _commandHandled = false;
   bool _wakeModeEnabled = true;
+  Timer? _wakeRetryTimer;
   String _modelUrl = "https://storage.googleapis.com/three-ws-avatar-reconstructions/raw-meshes/trellis/6b79132c-95fc-42b0-8c87-3f220f1cab8a.glb";
 
 
@@ -88,9 +89,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _startVoiceCommand();
   }
 
+  void _scheduleWakeRetry(Duration delay) {
+    _wakeRetryTimer?.cancel();
+    _wakeRetryTimer = Timer(delay, () {
+      _wakeRetryTimer = null;
+      if (!mounted ||
+          !_wakeModeEnabled ||
+          _isListening ||
+          _isStartingVoice ||
+          !(ModalRoute.of(context)?.isCurrent ?? false)) return;
+      _startVoiceCommand();
+    });
+  }
+
   Future<void> _startVoiceCommand({
     bool waitingForWakeWord = true,
   }) async {
+    _wakeRetryTimer?.cancel();
+    _wakeRetryTimer = null;
+
     if (!_wakeModeEnabled ||
         !(ModalRoute.of(context)?.isCurrent ?? false) ||
         _isListening ||
@@ -169,18 +186,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text("Voice error: $message")),
           );
+          _scheduleWakeRetry(const Duration(seconds: 1));
         },
         onStatusChanged: (status) {
           final normalizedStatus = status.toLowerCase();
           if (normalizedStatus != "done" && normalizedStatus != "notlistening") return;
-          Future.delayed(const Duration(milliseconds: 700), () {
-            if (!mounted ||
-                !_wakeModeEnabled ||
-                _isListening ||
-                _isStartingVoice ||
-                !(ModalRoute.of(context)?.isCurrent ?? false)) return;
-            _startVoiceCommand();
-          });
+          _scheduleWakeRetry(const Duration(milliseconds: 700));
         },
       );
     } catch (error) {
@@ -274,6 +285,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _wakeRetryTimer?.cancel();
+    _wakeRetryTimer = null;
     WidgetsBinding.instance.removeObserver(this);
     unawaited(
       _voiceService.stopListening().catchError((Object error) {
