@@ -48,7 +48,7 @@ class _Jarvis3DHologramState extends State<Jarvis3DHologram> {
     }
   ''';
 
-  void _onModelMessage(JavaScriptMessage message) {
+  void _onModelMessage(dynamic message) {
     _loadingTimer?.cancel();
     if (!mounted) return;
 

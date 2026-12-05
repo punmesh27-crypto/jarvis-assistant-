@@ -32,7 +32,7 @@ class ThreeDService {
       'url', 'model_url', 'modelUrl', 'glb_url', 'glbUrl', 'download_url'
     ]);
 
-    if (_isValidModelUrl(directUrl)) {
+    if (_isValidModelUrl(directUrl) && directUrl != null) {
       return directUrl;
     }
 
@@ -99,7 +99,7 @@ class ThreeDService {
         'url', 'model_url', 'modelUrl', 'glb_url', 'glbUrl', 'download_url'
       ]);
 
-      if (_isValidModelUrl(modelUrl)) {
+      if (_isValidModelUrl(modelUrl) && modelUrl != null) {
         return modelUrl;
       }
 
