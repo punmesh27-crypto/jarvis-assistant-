@@ -44,12 +44,20 @@ android {
         versionName flutterVersionName
     }
 
+    signingConfigs {
+        release {
+            if (System.getenv("CI")) {
+                storeFile file(System.getenv("CM_KEYSTORE_PATH"))
+                storePassword System.getenv("CM_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("CM_KEY_ALIAS")
+                keyPassword System.getenv("CM_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // Using debug signing for now so the APK builds and installs
-            // out of the box. Replace with a real signing config before
-            // publishing to the Play Store.
-            signingConfig signingConfigs.debug
+            signingConfig (System.getenv("CI") ? signingConfigs.release : signingConfigs.debug)
             minifyEnabled false
             shrinkResources false
         }
