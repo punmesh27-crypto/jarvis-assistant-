@@ -46,6 +46,7 @@ class _CameraScreenState extends State<CameraScreen> {
   Future<void>? _resourceCleanupFuture;
 
   String? _error;
+  String? _voiceError;
   String _heardWords = 'Waiting for voice...';
 
   @override
@@ -132,7 +133,9 @@ class _CameraScreenState extends State<CameraScreen> {
   }
 
   Future<void> _startCamera() async {
+    var stage = 'Camera discovery';
     try {
+      debugPrint('JARVIS Camera: $stage');
       final cameras = await availableCameras();
       if (_isClosing || !mounted) return;
       if (cameras.isEmpty) {
@@ -153,6 +156,8 @@ class _CameraScreenState extends State<CameraScreen> {
       );
 
       _controller = controller;
+      stage = 'Camera initialization';
+      debugPrint('JARVIS Camera: $stage');
       await controller.initialize();
 
       if (_isClosing || !mounted) return;
@@ -161,17 +166,26 @@ class _CameraScreenState extends State<CameraScreen> {
         _isInitializing = false;
       });
 
+      stage = 'Hand tracking initialization';
+      debugPrint('JARVIS Camera: $stage');
       await _initializeHandLandmarker();
       if (_isClosing || !mounted) return;
+
+      stage = 'Camera image stream';
+      debugPrint('JARVIS Camera: $stage');
       await controller.startImageStream(_processCameraImage);
       if (_isClosing || !mounted) return;
+
+      stage = 'Voice command startup';
+      debugPrint('JARVIS Camera: $stage');
       await _startVoiceCommand();
     } catch (e) {
+      debugPrint('JARVIS Camera startup failed at $stage: $e');
       if (_isClosing || !mounted) return;
       await _releaseCameraResources();
       if (_isClosing || !mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = "Camera Error ($stage): ${e.toString()}";
         _isInitializing = false;
       });
     }
@@ -228,7 +242,7 @@ class _CameraScreenState extends State<CameraScreen> {
         onError: (message) {
           if (_isClosing || !mounted) return;
           setState(() {
-            _error = "Voice Error: $message";
+            _voiceError = "Voice Error: $message";
           });
         },
       );
@@ -240,7 +254,7 @@ class _CameraScreenState extends State<CameraScreen> {
       if (_isClosing || !mounted) return;
 
       setState(() {
-        _error = 'Voice Error: $e';
+        _voiceError = 'Voice Error: $e';
       });
     }
   }
@@ -336,7 +350,7 @@ class _CameraScreenState extends State<CameraScreen> {
                 ? Padding(
                     padding: const EdgeInsets.all(24),
                     child: Text(
-                        'Camera Error:\n$_error',
+                      _error!,
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: Colors.redAccent,
@@ -351,6 +365,15 @@ class _CameraScreenState extends State<CameraScreen> {
                     : Column(
                         children: [
                           const SizedBox(height: 20),
+                          if (_voiceError != null)
+                            Padding(
+                              padding: const EdgeInsets.all(8),
+                              child: Text(
+                                _voiceError!,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(color: Colors.orangeAccent),
+                              ),
+                            ),
                           const Text(
                             'CAMERA SYSTEM ACTIVE',
                             style: TextStyle(
