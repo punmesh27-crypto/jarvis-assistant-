@@ -44,6 +44,7 @@ class _CameraScreenState extends State<CameraScreen> {
   bool _isClosing = false;
   Future<void>? _cameraStartupFuture;
   Future<void>? _resourceCleanupFuture;
+  Timer? _voiceRetryTimer;
 
   String? _error;
   String? _voiceError;
@@ -211,6 +212,17 @@ class _CameraScreenState extends State<CameraScreen> {
     }
   }
 
+  void _scheduleVoiceRetry() {
+    if (_isClosing || !mounted || _commandHandled) return;
+    _voiceRetryTimer?.cancel();
+    _voiceRetryTimer = Timer(const Duration(seconds: 2), () {
+      _voiceRetryTimer = null;
+      if (!_isClosing && mounted && !_commandHandled) {
+        unawaited(_startVoiceCommand());
+      }
+    });
+  }
+
   Future<void> _startVoiceCommand() async {
     try {
       if (_isClosing || !mounted) return;
@@ -238,12 +250,20 @@ class _CameraScreenState extends State<CameraScreen> {
             }
           }
         },
-        onListeningChanged: (listening) {},
+        onListeningChanged: (listening) {
+          if (listening) {
+            _voiceRetryTimer?.cancel();
+            _voiceRetryTimer = null;
+          } else {
+            _scheduleVoiceRetry();
+          }
+        },
         onError: (message) {
           if (_isClosing || !mounted) return;
           setState(() {
             _voiceError = "Voice Error: $message";
           });
+          _scheduleVoiceRetry();
         },
       );
       if (_isClosing || !mounted) {
@@ -256,6 +276,7 @@ class _CameraScreenState extends State<CameraScreen> {
       setState(() {
         _voiceError = 'Voice Error: $e';
       });
+      _scheduleVoiceRetry();
     }
   }
 
@@ -292,6 +313,8 @@ class _CameraScreenState extends State<CameraScreen> {
 
   Future<void> _shutdownCameraResources() async {
     _isClosing = true;
+    _voiceRetryTimer?.cancel();
+    _voiceRetryTimer = null;
     try {
       await _voiceService.stopListening();
     } catch (e) {
