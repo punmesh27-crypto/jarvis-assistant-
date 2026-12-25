@@ -1,0 +1,47 @@
+
+name: JARVIS Windows Auto Build
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build JARVIS for Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout JARVIS Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Show Flutter Version
+        run: flutter --version
+
+      - name: Generate Windows Platform
+        run: flutter create --platforms=windows .
+
+      - name: Get Dependencies
+        run: flutter pub get
+
+      - name: Build Windows Release
+        run: flutter build windows --release
+
+      - name: Upload Windows Build
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-Windows-Release
+          path: build/windows/x64/runner/Release/
+          if-no-files-found: error
+          retention-days: 14
